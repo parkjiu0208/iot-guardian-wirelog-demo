@@ -7,19 +7,37 @@
 - **데모 데이터:** 아래 다섯 가지 재현 시나리오를 사용합니다. 화면의 장비 상태·진단은 실제 현장 데이터가 아닙니다.
 - **추론:** FastAPI가 시나리오 사실을 PyreWire 규칙에 전달하고, 결과와 근거를 API로 제공합니다.
 - **화면:** Next.js 대시보드가 시나리오, 진단 결과, 영향 범위와 근거를 보여줍니다.
-- **질문 답변:** 현재는 추론 보고서의 근거를 조합하는 결정론적 기능입니다. 외부 LLM은 연결되어 있지 않습니다.
-- **현장 연동:** PostgreSQL, MQTT, 통신사 유심 사용량 API 및 실제 센서 API는 연결 정보와 데이터 형식을 확인한 뒤 붙여야 합니다. 현장 진단으로 사용하기 전에는 운영자 검증이 필요합니다.
+- **질문 답변:** 백엔드가 선택한 샘플 시나리오의 진단 보고서와 질문을 Codex CLI에 전달합니다. CLI는 LLM으로 설명문과 참조한 사실·판단 ID를 만듭니다. 진단 결과 자체는 규칙 엔진이 결정합니다.
+- **데이터 범위:** 화면은 아래 다섯 가지 샘플만 사용합니다. 사내 API, PostgreSQL, MQTT, 통신사 API와 연결하지 않습니다.
+
+## 데이터 경계
+
+이 프로젝트에는 **회사 데이터를 입력하거나 올리지 마세요.** 화면의 장비·센서 값은 모두 샘플입니다. 질문에 입력한 문장과 선택한 샘플 진단 보고서는 Codex CLI를 통해 모델 서비스로 전송될 수 있습니다. 질문에도 회사명, 현장명, 장비 ID, 실측값 등 비공개 정보를 넣지 마세요.
+
+`POST /api/diagnose`의 직접 JSON 입력은 합성 테스트 데이터를 위한 로컬 API로 남겨 두었습니다. `POST /api/ask`는 등록된 다섯 샘플 시나리오 ID만 받으며, 직접 JSON 입력을 Codex CLI에 넘기는 경로는 없습니다.
 
 ## 실행
 
-Python과 Node.js가 설치된 환경에서 각각 별도 터미널로 실행합니다.
+Python, Node.js, 로그인된 Codex CLI가 필요합니다. 먼저 CLI 상태를 확인합니다.
+
+```bash
+codex --version
+codex login status
+```
+
+로그인 상태가 아니면 `codex login`을 실행합니다. 그다음 각각 별도 터미널에서 백엔드와 화면을 실행합니다.
+CLI가 `PATH`에 없다면 백엔드 실행 전에 `CODEX_CLI_PATH`에 실행 파일의 절대 경로를 지정할 수 있습니다.
+
+```bash
+export CODEX_CLI_PATH=/absolute/path/to/codex
+```
 
 ```bash
 cd backend
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn app.main:app --reload
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8001
 ```
 
 ```bash
@@ -28,7 +46,7 @@ npm install
 npm run dev
 ```
 
-백엔드는 기본적으로 `http://localhost:8000`에서, 화면은 `http://localhost:3000`에서 열립니다. API 문서는 `http://localhost:8000/docs`에서 확인할 수 있습니다.
+위 명령으로 백엔드는 `http://localhost:8001`에서, 화면은 `http://localhost:3000`에서 열립니다. API 문서는 `http://localhost:8001/docs`에서 확인할 수 있습니다. Codex CLI 실행 또는 로그인에 문제가 있으면 진단 화면은 볼 수 있지만 질문 답변 요청은 오류를 표시합니다.
 
 ## 데모 시나리오
 
@@ -46,9 +64,9 @@ npm run dev
 | --- | --- | --- |
 | `GET /api/scenarios` | 없음 | `scenarios`: `id`, `title`, `description` 목록 |
 | `POST /api/diagnose` | `{"scenario_id":"shared_gateway"}` 또는 아래 `data` 직접 입력 | `scenario_id`, `scenario_title`, `summary`(`headline`, `detail`, `severity`), `facts`, `findings`, `impacts`, `rules` |
-| `POST /api/ask` | `{"scenario_id":"shared_gateway","question":"무엇부터 점검하나요?"}` | 결정론적 근거 기반 `answer`, 참조한 `finding_ids`·`fact_ids`, 미확인 사항 `limitations` |
+| `POST /api/ask` | `{"scenario_id":"shared_gateway","question":"무엇부터 점검하나요?"}` | Codex CLI가 작성한 `answer`, 참조한 `finding_ids`·`fact_ids`, 미확인 사항 `limitations` |
 
-`POST /api/diagnose`에는 `scenario_id`와 `data` 중 **하나만** 보냅니다. 직접 입력 형식의 최소 예시는 다음과 같습니다.
+`POST /api/diagnose`에는 `scenario_id`와 `data` 중 **하나만** 보냅니다. 직접 입력 형식의 합성 데이터 예시는 다음과 같습니다.
 
 ```json
 {
@@ -65,14 +83,12 @@ npm run dev
 }
 ```
 
-`assets.kind`는 `sensor`, `gateway`, `router`, `broker`, `server`, `database`, `sim`, `power` 중 하나이고, `status`는 `online`, `offline`, `unknown` 중 하나입니다. 필요하면 `data.sim_usage`에 `remaining_mb`, `average_daily_mb`, `source`를, `data.rain_evidence` 배열에 `sensor_id`, `nearby_rain_detected`, `local_rain_confirmed`, `source`를 추가할 수 있습니다. `POST /api/ask`는 현재 데모 시나리오 ID만 받으며, 현장 상태를 새로 조회하거나 미확인 원인을 확정하지 않습니다.
+`assets.kind`는 `sensor`, `gateway`, `router`, `broker`, `server`, `database`, `sim`, `power` 중 하나이고, `status`는 `online`, `offline`, `unknown` 중 하나입니다. 필요하면 `data.sim_usage`에 `remaining_mb`, `average_daily_mb`, `source`를, `data.rain_evidence` 배열에 `sensor_id`, `nearby_rain_detected`, `local_rain_confirmed`, `source`를 추가할 수 있습니다. `POST /api/ask`는 샘플 시나리오 ID만 받으며 현장 상태를 새로 조회하지 않습니다. 답변에 포함된 사실·판단 ID는 현재 보고서의 ID와 대조합니다. LLM 설명은 원인 확정이나 자동 조치에 사용하지 않습니다.
 
-## 실제 데이터 연동 인수인계
+## 샘플에서 확인할 판단
 
-1. **센서 데이터:** 센서 ID, 유형·단위, 측정 시각과 시간대, 수신 시각, 기대 송신 주기, 결측/`0` 구분 규칙 및 조회 권한을 확인합니다.
-2. **장비 관계:** 센서–게이트웨이–라우터–MQTT 브로커–수집 서버의 연결표와 변경 이력을 확보합니다.
-3. **통신·전원 상태:** 게이트웨이 heartbeat, MQTT 연결/수신 로그, 전원·배터리 상태, 현장 네트워크 장애 이력을 연결합니다.
-4. **필리핀 유심:** 회선별 사용량·한도·조회 주기와 API 제공 여부를 확인합니다. 사용량 소진은 데이터 미수신의 후보이며, 단독으로 확정하지 않습니다.
-5. **강우 판단:** 인근 관측소나 레이더·현장 기록의 가용 범위와 위치 차이를 확인합니다. 인근 강우만으로 해당 센서의 `0`을 고장으로 단정하지 않습니다.
-6. **검증:** 실제 장애 사례를 익명화해 원인 후보, 영향 범위, 근거와 점검 순서를 운영자와 대조합니다. 오탐·미탐을 확인한 뒤 규칙을 조정합니다.
+1. 마지막 측정값 `0`과 데이터 미수신을 구별합니다. 오래된 `0`은 현재값으로 간주하지 않습니다.
+2. 여러 센서가 같은 경로에서 미수신이어도 공통 장비의 실제 고장 원인은 후보로 표시합니다.
+3. 필리핀 샘플의 유심 잔량은 추정 위험이며 통신 차단을 입증하지 않습니다.
+4. 인근 지역 강우만으로 현장 측정값 `0`을 고장으로 단정하지 않습니다. 현장 강우가 별도로 확인된 경우에만 막힘 등을 점검 후보로 제시합니다.
 

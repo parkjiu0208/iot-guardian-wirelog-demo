@@ -60,7 +60,7 @@ type AskResponse = {
   limitations: string[];
 };
 
-const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
+const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8001").replace(/\/$/, "");
 
 const scenarioIcons: Record<string, typeof Activity> = {
   single_sensor: Radio,
@@ -166,14 +166,16 @@ export default function Dashboard() {
   const [answer, setAnswer] = useState<AskResponse | null>(null);
   const [question, setQuestion] = useState("");
   const [loadingScenarios, setLoadingScenarios] = useState(true);
-  const [asking, setAsking] = useState(false);
+  const [pendingAsk, setPendingAsk] = useState<number | null>(null);
   const [scenarioError, setScenarioError] = useState("");
   const [askError, setAskError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const activeScenarioId = useRef("");
   const askSequence = useRef(0);
+  const askController = useRef<AbortController | null>(null);
 
   useEffect(() => { activeScenarioId.current = selectedId; }, [selectedId]);
+  useEffect(() => () => { askController.current?.abort(); }, []);
 
   useEffect(() => {
     let active = true;
@@ -212,6 +214,7 @@ export default function Dashboard() {
   const diagnosis = diagnosisState?.key === currentRequestKey ? diagnosisState.data || null : null;
   const diagnosisError = diagnosisState?.key === currentRequestKey ? diagnosisState.error || "" : "";
   const diagnosing = Boolean(selectedId) && diagnosisState?.key !== currentRequestKey;
+  const asking = pendingAsk !== null;
   const selectedScenario = scenarios.find((scenario) => scenario.id === selectedId);
   const engineLabel = scenarioError || diagnosisError ? "연결 확인 필요" : diagnosis ? "분석 준비됨" : "연결 확인 중";
   const factMap = useMemo(() => new Map((diagnosis?.facts || []).map((fact) => [fact.id, fact])), [diagnosis]);
@@ -220,6 +223,9 @@ export default function Dashboard() {
 
   function selectScenario(id: string) {
     askSequence.current += 1;
+    askController.current?.abort();
+    askController.current = null;
+    setPendingAsk(null);
     activeScenarioId.current = id;
     setSelectedId(id);
     setQuestion("");
@@ -229,6 +235,9 @@ export default function Dashboard() {
 
   function refresh() {
     askSequence.current += 1;
+    askController.current?.abort();
+    askController.current = null;
+    setPendingAsk(null);
     setAnswer(null);
     setAskError("");
     setRefreshKey((value) => value + 1);
@@ -246,19 +255,25 @@ export default function Dashboard() {
     const trimmed = question.trim();
     if (!selectedId || !trimmed || asking) return;
     const requestSequence = ++askSequence.current;
-    setAsking(true);
+    const controller = new AbortController();
+    askController.current = controller;
+    setPendingAsk(requestSequence);
     setAskError("");
     setAnswer(null);
     try {
       const result = await requestJson<AskResponse>("/api/ask", {
         method: "POST",
         body: JSON.stringify({ scenario_id: selectedId, question: trimmed }),
+        signal: controller.signal,
       });
       if (askSequence.current === requestSequence && activeScenarioId.current === result.scenario_id) setAnswer(result);
     } catch (error) {
-      if (askSequence.current === requestSequence) setAskError(error instanceof Error ? error.message : "답변을 가져오지 못했습니다.");
+      if (askSequence.current === requestSequence && !(error instanceof Error && error.name === "AbortError")) {
+        setAskError(error instanceof Error ? error.message : "Codex CLI 답변을 가져오지 못했습니다.");
+      }
     } finally {
-      setAsking(false);
+      if (askController.current === controller) askController.current = null;
+      setPendingAsk((current) => current === requestSequence ? null : current);
     }
   }
 
@@ -372,11 +387,13 @@ export default function Dashboard() {
               </section>
             </div>
 
-            <section className="ask-panel"><div className="ask-intro"><div className="ask-symbol"><MessageSquareText size={24} /></div><div><div className="ask-eyebrow">EVIDENCE ASSISTANT</div><h2>진단 근거가 궁금한가요?</h2><p>현재 시나리오의 사실과 규칙을 바탕으로 답합니다.</p></div></div>
-              <form className="ask-form" onSubmit={ask}><label className="sr-only" htmlFor="question">진단에 관해 질문하기</label><input id="question" value={question} onChange={(event) => updateQuestion(event.target.value)} placeholder="예: 왜 통신 장애를 먼저 의심하나요?" disabled={asking} /><button type="submit" disabled={!question.trim() || asking}>{asking ? <LoaderCircle size={18} className="spin" /> : <Send size={18} />}<span>질문하기</span></button></form>
-              <div className="suggestion-row"><span>이런 질문을 해보세요</span>{["가장 먼저 확인할 것은?", "아직 모르는 정보는?"].map((prompt) => <button type="button" key={prompt} onClick={() => updateQuestion(prompt)}>{prompt}<ArrowRight size={13} /></button>)}</div>
-              {askError && <div className="ask-error" role="alert"><AlertCircle size={15} /> {askError}</div>}
-              {answer && <div className="answer-card" aria-live="polite"><div className="answer-heading"><div className="answer-avatar"><Sparkles size={16} /></div><strong>근거 기반 답변</strong></div><p>{answer.answer}</p><div className="answer-references">{answer.finding_ids.map((id) => <span key={id}><GitBranch size={12} /> {diagnosis.findings.find((finding) => finding.id === id)?.title || id}</span>)}{answer.fact_ids.map((id) => <span key={id}><BookOpenText size={12} /> {factMap.get(id)?.label || id}</span>)}</div>{!!answer.limitations.length && <div className="answer-limitations"><Info size={15} /><div>{answer.limitations.map((item, index) => <p key={index}>{item}</p>)}</div></div>}</div>}
+            <section className="ask-panel"><div className="ask-intro"><div className="ask-symbol"><MessageSquareText size={24} /></div><div><div className="ask-eyebrow">CODEX CLI ASSISTANT</div><h2>진단 근거를 질문하세요</h2><p>Codex CLI가 현재 샘플 시나리오의 사실과 규칙을 참고해 답합니다.</p></div></div>
+              <div className="ask-note"><Info size={14} /><span>샘플 데이터 전용입니다. 입력한 질문과 샘플 진단 내용은 Codex CLI를 통해 전송될 수 있습니다. 회사 데이터는 입력하지 마세요.</span></div>
+              <form id="ask-form" className="ask-form" onSubmit={ask} aria-busy={asking}><label className="sr-only" htmlFor="question">진단에 관해 질문하기</label><input id="question" value={question} onChange={(event) => updateQuestion(event.target.value)} placeholder="예: 왜 통신 장애를 먼저 의심하나요?" disabled={asking} /><button type="submit" aria-label={asking ? "Codex CLI 답변 작성 중" : "질문하기"} disabled={!question.trim() || asking}>{asking ? <LoaderCircle size={18} className="spin" /> : <Send size={18} />}<span>{asking ? "답변 중" : "질문하기"}</span></button></form>
+              {asking && <div className="ask-progress" role="status" aria-live="polite"><LoaderCircle size={14} className="spin" /> Codex CLI가 샘플 진단을 확인하고 답변을 작성하고 있습니다.</div>}
+              <div className="suggestion-row"><span>이런 질문을 해보세요</span>{["가장 먼저 확인할 것은?", "아직 모르는 정보는?"].map((prompt) => <button type="button" key={prompt} onClick={() => updateQuestion(prompt)} disabled={asking}>{prompt}<ArrowRight size={13} /></button>)}</div>
+              {askError && <div className="ask-error" role="alert"><AlertCircle size={15} /><span>Codex CLI 답변 실패: {askError} 로컬 CLI 상태를 확인한 뒤 다시 시도해 주세요.</span><button type="submit" form="ask-form" disabled={!question.trim()}>재시도</button></div>}
+              {answer && <div className="answer-card" aria-live="polite"><div className="answer-heading"><div className="answer-avatar"><Sparkles size={16} /></div><strong>Codex CLI 답변</strong></div><p>{answer.answer}</p><div className="answer-references">{answer.finding_ids.map((id) => <span key={id}><GitBranch size={12} /> {diagnosis.findings.find((finding) => finding.id === id)?.title || id}</span>)}{answer.fact_ids.map((id) => <span key={id}><BookOpenText size={12} /> {factMap.get(id)?.label || id}</span>)}</div>{!!answer.limitations.length && <div className="answer-limitations"><Info size={15} /><div>{answer.limitations.map((item, index) => <p key={index}>{item}</p>)}</div></div>}</div>}
             </section>
 
             <footer className="page-footer"><span><ShieldCheck size={15} /> 판단은 입력된 사실과 공개된 규칙에 한정됩니다.</span><span>IoT Guardian · Wirelog Diagnostic Lab</span></footer>

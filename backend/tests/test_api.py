@@ -1,5 +1,11 @@
+import json
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
 from fastapi.testclient import TestClient
 
+from app import codex_cli
 from app.main import app
 
 
@@ -113,32 +119,72 @@ def test_observed_offline_asset_is_reported_without_guessing_root_cause() -> Non
     assert result["findings"][0]["cause_candidates"] == []
 
 
-def test_ask_is_grounded_in_returned_evidence() -> None:
-    result = report("philippines_sim")
-    answer_response = client.post("/api/ask", json={"scenario_id": "philippines_sim", "question": "유심 잔량이 원인인가요?"})
-    assert answer_response.status_code == 200
-    answer = answer_response.json()
+def test_ask_uses_codex_cli_only_with_mock_report_and_validates_evidence(monkeypatch) -> None:
+    monkeypatch.delenv("CODEX_CLI_PATH", raising=False)
+    monkeypatch.setattr(codex_cli.shutil, "which", lambda name: "/usr/local/bin/codex")
+    expected = report("philippines_sim")
+    fact_ids = expected["findings"][0]["evidence_ids"]
+
+    def fake_run(command, **kwargs):
+        assert command[:2] == ["/usr/local/bin/codex", "exec"]
+        assert "--ephemeral" in command
+        assert command[command.index("--sandbox") + 1] == "read-only"
+        assert "--output-schema" in command
+        assert kwargs["cwd"] == Path(command[command.index("-C") + 1])
+        assert "필리핀" in kwargs["input"]
+        assert "직접 입력 현장" not in kwargs["input"]
+        assert kwargs["timeout"] == codex_cli.CLI_TIMEOUT_SECONDS
+        Path(command[command.index("-o") + 1]).write_text(
+            json.dumps({
+                "answer": "유심 잔량이 부족하지만 통신 중단의 원인 후보입니다.",
+                "finding_ids": ["D-SIM"],
+                "fact_ids": fact_ids,
+                "limitations": ["통신망 상태 미확인"],
+            }),
+            encoding="utf-8",
+        )
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(codex_cli.subprocess, "run", fake_run)
+    response = client.post("/api/ask", json={"scenario_id": "philippines_sim", "question": "유심 잔량이 원인인가요?"})
+    assert response.status_code == 200
+    answer = response.json()
     assert answer["finding_ids"] == ["D-SIM"]
-    assert set(answer["fact_ids"]) <= {fact["id"] for fact in result["facts"]}
-    assert "원인 후보" in answer["answer"]
-    assert answer["limitations"]
+    assert answer["fact_ids"] == fact_ids
+    assert "후보" in answer["answer"]
+    assert "현장 점검" in answer["limitations"][-1]
+    assert client.post("/api/ask", json={"scenario_id": "unknown", "question": "왜?"}).status_code == 404
 
-    impact_response = client.post("/api/ask", json={"scenario_id": "shared_gateway", "question": "영향 범위는?"})
-    assert impact_response.status_code == 200
-    assert "원인 확정이 아닙니다" in impact_response.json()["answer"]
 
-    missing_rain = client.post("/api/ask", json={"scenario_id": "single_sensor", "question": "강우량계가 왜 미수신인가요?"})
-    assert missing_rain.status_code == 200
-    assert missing_rain.json()["finding_ids"] == ["D-SINGLE-rain-a"]
+def test_ask_rejects_unknown_cli_evidence_without_exposing_output(monkeypatch) -> None:
+    monkeypatch.delenv("CODEX_CLI_PATH", raising=False)
+    monkeypatch.setattr(codex_cli.shutil, "which", lambda name: "/usr/local/bin/codex")
 
-    equipment_check = client.post("/api/ask", json={"scenario_id": "shared_gateway", "question": "어떤 장비부터 점검하나요?"})
-    assert equipment_check.status_code == 200
-    assert equipment_check.json()["finding_ids"] == ["D-SHARED-gw-b"]
-    assert "먼저 점검: 라우터·네트워크 연결 확인" in equipment_check.json()["answer"]
-    assert set(equipment_check.json()["fact_ids"]) <= {fact["id"] for fact in report("shared_gateway")["facts"]}
+    def fake_run(command, **kwargs):
+        Path(command[command.index("-o") + 1]).write_text(
+            json.dumps({"answer": "잘못된 근거", "finding_ids": ["made-up"], "fact_ids": [], "limitations": []}),
+            encoding="utf-8",
+        )
+        return SimpleNamespace(returncode=0)
 
-    unknowns = client.post("/api/ask", json={"scenario_id": "shared_gateway", "question": "아직 모르는 정보는?"})
-    assert unknowns.status_code == 200
-    assert unknowns.json()["finding_ids"] == ["D-SHARED-gw-b"]
-    assert "미확인 정보: 미응답 장비의 직접 원인" in unknowns.json()["answer"]
-    assert unknowns.json()["limitations"]
+    monkeypatch.setattr(codex_cli.subprocess, "run", fake_run)
+    response = client.post("/api/ask", json={"scenario_id": "shared_gateway", "question": "왜?"})
+    assert response.status_code == 502
+    assert "made-up" not in response.text
+
+
+def test_ask_cli_unavailable_and_timeout_are_controlled(monkeypatch) -> None:
+    monkeypatch.delenv("CODEX_CLI_PATH", raising=False)
+    monkeypatch.setattr(codex_cli.shutil, "which", lambda name: None)
+    response = client.post("/api/ask", json={"scenario_id": "single_sensor", "question": "왜?"})
+    assert response.status_code == 503
+    assert "Codex CLI" in response.json()["detail"]
+
+    monkeypatch.setattr(codex_cli.shutil, "which", lambda name: "/usr/local/bin/codex")
+
+    def fake_timeout(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(codex_cli.subprocess, "run", fake_timeout)
+    response = client.post("/api/ask", json={"scenario_id": "single_sensor", "question": "왜?"})
+    assert response.status_code == 504

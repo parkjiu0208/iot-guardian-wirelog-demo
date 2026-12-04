@@ -1,7 +1,8 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-from .inference import answer_question, diagnose
+from .codex_cli import CodexCliError, answer_with_codex
+from .inference import diagnose
 from .models import (
     AskRequest,
     AskResponse,
@@ -61,4 +62,7 @@ def ask_endpoint(request: AskRequest) -> AskResponse:
         raise HTTPException(status_code=404, detail=f"unknown scenario_id: {request.scenario_id}")
     meta, data = selected
     report = diagnose(data, meta.id, meta.title, demo=True)
-    return answer_question(report, request.question)
+    try:
+        return answer_with_codex(report, request.question)
+    except CodexCliError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

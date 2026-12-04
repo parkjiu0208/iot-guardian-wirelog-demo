@@ -1,36 +1,49 @@
 # IoT Guardian API
 
-센서 수신 현황과 장비 의존 관계를 분석하는 샘플 백엔드입니다. **데모 시나리오와 직접 입력 모두 지원**합니다. 현재 사내 API, PostgreSQL, MQTT, 통신사 API에는 연결하지 않았으며 비밀키가 필요하지 않습니다.
+센서 수신 현황과 장비 의존 관계를 분석하는 샘플 백엔드입니다. 화면은 **다섯 가지 샘플 시나리오**만 사용합니다. 직접 JSON 진단 API도 있지만 합성 테스트 데이터를 위한 로컬 입력입니다. 사내 API, PostgreSQL, MQTT, 통신사 API에는 연결하지 않습니다.
 
 ## 실행
 
-Python 3.11 이상이 필요합니다. macOS Apple Silicon에서 PyreWire 1.1.4 휠에 Wirelog 라이브러리가 포함됩니다.
+Python 3.11 이상과 로그인된 Codex CLI가 필요합니다. macOS Apple Silicon에서 PyreWire 1.1.4 휠에 Wirelog 라이브러리가 포함됩니다. 백엔드 시작 전에 CLI 상태를 확인합니다.
+
+```bash
+codex --version
+codex login status
+```
+
+로그인 상태가 아니면 `codex login`을 실행합니다. CLI가 `PATH`에 없다면 `CODEX_CLI_PATH`에 실행 파일의 절대 경로를 지정합니다.
+
+```bash
+export CODEX_CLI_PATH=/absolute/path/to/codex
+```
 
 ```bash
 cd backend
 /opt/homebrew/bin/python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+.venv/bin/python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8001
 ```
 
-`/opt/homebrew/bin/python3`이 없다면 설치된 Python 3.11 이상의 경로로 바꾸세요. API 문서는 `http://127.0.0.1:8000/docs`에서 볼 수 있습니다. 테스트는 `.venv/bin/python -m pytest -q`로 실행합니다.
+`/opt/homebrew/bin/python3`이 없다면 설치된 Python 3.11 이상의 경로로 바꾸세요. API 문서는 `http://127.0.0.1:8001/docs`에서 볼 수 있습니다. 테스트는 `.venv/bin/python -m pytest -q`로 실행합니다.
 
 ## API
 
 - `GET /api/health`: 실행 상태
 - `GET /api/scenarios`: 샘플 시나리오 목록
 - `POST /api/diagnose` with `{"scenario_id":"philippines_sim"}`: 샘플 분석
-- `POST /api/diagnose` with `{"data":{...}}`: 직접 입력 분석
-- `POST /api/ask` with `{"scenario_id":"philippines_sim","question":"유심이 원인인가요?"}`: 분석 보고서의 근거만 사용한 설명
+- `POST /api/diagnose` with `{"data":{...}}`: 합성 JSON 직접 입력 분석
+- `POST /api/ask` with `{"scenario_id":"philippines_sim","question":"유심이 원인인가요?"}`: 샘플 보고서를 Codex CLI로 설명
 
-`/api/ask`는 현재 외부 LLM 없이 결정적인 템플릿으로 답합니다. 답변에는 참조한 진단 항목과 사실 ID가 포함됩니다. 실시간 시스템이나 실제 문서 검색은 아직 연결되지 않았습니다.
+`/api/ask`는 등록된 샘플 ID만 받습니다. 백엔드가 해당 샘플의 진단 보고서와 입력한 질문을 일회성·읽기 전용 Codex CLI 호출에 전달하고, 구조화된 JSON 답변을 받습니다. 답변의 `finding_ids`와 `fact_ids`는 현재 보고서의 ID와 대조합니다. CLI 실행·로그인·네트워크 또는 출력 검증에 실패하면 오류를 반환하며, 원시 CLI 로그와 로컬 경로는 응답에 넣지 않습니다. 진단 자체는 CLI 없이 실행됩니다.
 
-### 직접 입력 예시
+**회사 데이터는 입력하지 마세요.** 샘플 보고서와 질문 문장은 CLI를 통해 모델 서비스로 전송될 수 있습니다. 질문에도 회사명, 실측값, 비공개 장비 식별자 등을 쓰지 마세요. 직접 JSON 진단 결과를 `/api/ask`에 전달하는 기능은 없습니다.
+
+### 합성 직접 입력 예시
 
 ```json
 {
   "data": {
-    "site": "필리핀 현장 1",
+    "site": "합성 필리핀 현장 1",
     "assets": [
       {"id": "rain-1", "label": "강우량계 1", "kind": "sensor", "depends_on": ["gateway-1"], "status": "unknown"},
       {"id": "gateway-1", "label": "게이트웨이 1", "kind": "gateway", "depends_on": ["router-1"], "status": "unknown"},
@@ -39,7 +52,7 @@ cd backend
     "readings": [
       {"sensor_id": "rain-1", "last_value": 0, "unit": "mm", "minutes_since_last_data": 65, "expected_interval_minutes": 10}
     ],
-    "sim_usage": {"remaining_mb": 3, "average_daily_mb": 42, "source": "통신사 포털"},
+    "sim_usage": {"remaining_mb": 3, "average_daily_mb": 42, "source": "가상 통신사 포털"},
     "rain_evidence": [
       {"sensor_id": "rain-1", "nearby_rain_detected": true, "local_rain_confirmed": false, "source": "인근 관측소"}
     ]

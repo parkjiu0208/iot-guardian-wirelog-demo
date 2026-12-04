@@ -10,7 +10,6 @@ from __future__ import annotations
 from pyrewire import EasySession
 
 from .models import (
-    AskResponse,
     CauseCandidate,
     DiagnoseResponse,
     DiagnosticInput,
@@ -322,68 +321,4 @@ def diagnose(data: DiagnosticInput, scenario_id: str, scenario_title: str, *, de
         findings=findings,
         impacts=impacts,
         rules=[RuleDescription(id=rule_id, description=RULE_DESCRIPTIONS[rule_id]) for rule_id in used_rules],
-    )
-
-
-def answer_question(report: DiagnoseResponse, question: str) -> AskResponse:
-    """Answer only from the report. This deliberately uses no external LLM."""
-    query = question.casefold()
-    unknown_intent = any(term in query for term in ("모르는", "미확인", "확인되지", "unknown"))
-    check_intent = any(term in query for term in ("먼저", "우선", "점검", "확인할"))
-    if any(term in query for term in ("영향", "범위", "impact")):
-        if report.impacts:
-            details = ", ".join(f"{item.asset_label}({item.asset_id})" for item in report.impacts)
-            answer = f"관측상 미응답 장비의 의존성 영향 대상으로 {details}을(를) 계산했습니다. 이는 원인 확정이 아닙니다."
-        else:
-            answer = "현재 제공된 장비 상태에서 확정적으로 계산된 의존성 영향 대상은 없습니다. 미수신 센서가 있어도 장비 자체의 장애로 단정할 수는 없습니다."
-        selected: list[Finding] = []
-    else:
-        if any(term in query for term in ("유심", "sim", "데이터량", "잔량")):
-            selected = [finding for finding in report.findings if finding.id == "D-SIM"]
-        elif any(term in query for term in ("강우", "비가", "비는", "빗", "0", "rain")):
-            selected = [finding for finding in report.findings if finding.id.startswith("D-RAIN")]
-        elif any(term in query for term in ("게이트웨이", "공통", "gateway")):
-            selected = [finding for finding in report.findings if finding.id.startswith("D-SHARED")]
-        else:
-            selected = [finding for finding in report.findings if finding.severity != "info"] or report.findings
-
-        if (
-            not selected
-            and any(term in query for term in ("미수신", "장애", "원인", "왜"))
-            and not any(term in query for term in ("유심", "sim", "데이터량", "잔량"))
-        ):
-            selected = [finding for finding in report.findings if finding.severity != "info"]
-
-        if not selected:
-            answer = f"{report.summary.headline}. 질문과 직접 연결되는 추가 근거는 현재 입력에 없습니다."
-        else:
-            fact_by_id = {fact.id: fact for fact in report.facts}
-            parts: list[str] = []
-            for finding in selected[:2]:
-                evidence = "; ".join(
-                    f"{fact_by_id[fact_id].label}: {fact_by_id[fact_id].value}"
-                    for fact_id in finding.evidence_ids
-                    if fact_id in fact_by_id
-                )
-                part = f"{finding.title}. 근거: {evidence}."
-                if unknown_intent:
-                    part += f" 미확인 정보: {'; '.join(finding.unknowns)}."
-                elif check_intent:
-                    if finding.checks:
-                        part += f" 먼저 점검: {finding.checks[0]}."
-                elif finding.cause_candidates:
-                    candidates = ", ".join(candidate.label for candidate in finding.cause_candidates)
-                    part += f" 원인 후보: {candidates}."
-                if not unknown_intent and not check_intent and finding.checks:
-                    part += f" 우선 점검: {finding.checks[0]}."
-                parts.append(part)
-            answer = " ".join(parts)
-
-    return AskResponse(
-        scenario_id=report.scenario_id,
-        question=question,
-        answer=answer,
-        finding_ids=[finding.id for finding in selected],
-        fact_ids=list(dict.fromkeys(fact_id for finding in selected for fact_id in finding.evidence_ids)),
-        limitations=["제공된 관측값과 명시된 규칙에 따른 설명입니다. 현장 원인 확정에는 추가 점검이 필요합니다."],
     )
